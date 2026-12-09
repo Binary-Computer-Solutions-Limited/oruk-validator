@@ -55,9 +55,12 @@ This solution is built as a modern, cloud-native application with the following 
 
 ### Key Projects
 
-- **OpenReferralApi**: Main ASP.NET Core Web API application
+- **OpenReferralApi**: Main ASP.NET Core Web API application (with optional Streamable HTTP MCP endpoint at `/mcp`)
 - **OpenReferralApi.Core**: Core business logic, models, and shared services
-- **OpenReferralApi.Tests**: Comprehensive unit and integration tests
+- **OpenReferralApi.Mcp.Core**: Shared MCP server tools, resources, and compact DTOs
+- **OpenReferralApi.Mcp**: Standalone stdio MCP server host for desktop clients, IDEs, and local Ollama agents
+- **OpenReferralApi.Tests**: Unit and integration tests for the API and Core
+- **OpenReferralApi.Mcp.Tests**: Unit and transport integration tests for MCP stdio and HTTP hosts
 
 ### Core Services
 
@@ -82,6 +85,7 @@ This solution is built as a modern, cloud-native application with the following 
 
 For detailed information about specific components, see:
 
+- [MCP Server Guide (Non-Developers & Developers)](MCP_GUIDE.md)
 - [Current state of play](.docs/CURRENT_STATE_OF_PLAY.md)
 - [Technical Architecture](https://github.com/openReferralUK/oruk-validator/wiki/ARCHITECTURE)
 - [Development Setup](https://github.com/openReferralUK/oruk-validator/wiki/DEVELOPMENT-SETUP)
