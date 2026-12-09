@@ -23,6 +23,7 @@
         <PackageReference Include="JsonSchema.Net.OpenApi" Version="5.0.1" />
         <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.10" />
         <PackageReference Include="Microsoft.Extensions.Telemetry.Abstractions" Version="10.8.0" />
+        <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
         <PackageReference Include="MongoDB.Driver" Version="3.10.0" />
         <PackageReference Include="Octokit" Version="14.0.0" />
         <PackageReference Include="OpenTelemetry.Exporter.Console" Version="1.17.0" />
@@ -39,6 +40,7 @@
 
     <ItemGroup>
       <ProjectReference Include="..\OpenReferralApi.Core\OpenReferralApi.Core.csproj" />
+      <ProjectReference Include="..\OpenReferralApi.Mcp.Core\OpenReferralApi.Mcp.Core.csproj" />
     </ItemGroup>
 
     <ItemGroup>

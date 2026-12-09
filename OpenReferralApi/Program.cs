@@ -7,12 +7,13 @@ using HealthChecks.UI.Client;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using OpenReferralApi.Core.Extensions;
 using OpenReferralApi.Core.Services;
-using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Options;
 using OpenReferralApi.Extensions;
 using OpenReferralApi.HealthChecks;
 using OpenReferralApi.Logging;
+using OpenReferralApi.Mcp.Core.Configuration;
+using OpenReferralApi.Mcp.Core.Extensions;
 using OpenReferralApi.Middleware;
 using OpenReferralApi.Services;
 using OpenReferralApi.Swagger;
@@ -55,24 +56,16 @@ if (!string.IsNullOrEmpty(schemasJson))
 builder.Host.UseSerilog((context, configuration) =>
     configuration.ReadFrom.Configuration(context.Configuration));
 
-// Configure strongly-typed options
-builder.Services.Configure<SpecificationOptions>(
-    builder.Configuration.GetSection(SpecificationOptions.SectionName));
+// Configure Core OpenReferral services, options, HTTP clients, and memory cache
+builder.Services.AddOpenReferralCore(builder.Configuration);
+builder.Services.AddOpenReferralMcpCore(builder.Configuration);
 
-builder.Services.Configure<CacheOptions>(
-    builder.Configuration.GetSection(CacheOptions.SectionName));
-
-builder.Services.Configure<SchemaResolutionOptions>(
-    builder.Configuration.GetSection(SchemaResolutionOptions.SectionName));
-
+// Configure web-host specific strongly-typed options
 builder.Services.Configure<DatabaseOptions>(
     builder.Configuration.GetSection(DatabaseOptions.SectionName));
 
 builder.Services.Configure<FeedValidationOptions>(
     builder.Configuration.GetSection(FeedValidationOptions.SectionName));
-
-builder.Services.Configure<SecurityOptions>(
-    builder.Configuration.GetSection(SecurityOptions.SectionName));
 
 builder.Services.Configure<RateLimitingOptions>(
     builder.Configuration.GetSection(RateLimitingOptions.SectionName));
@@ -80,8 +73,17 @@ builder.Services.Configure<RateLimitingOptions>(
 builder.Services.Configure<OpenTelemetryOptions>(
     builder.Configuration.GetSection(OpenTelemetryOptions.SectionName));
 
-builder.Services.Configure<OpenApiValidationServerOptions>(
-    builder.Configuration.GetSection(OpenApiValidationServerOptions.SectionName));
+builder.Services
+    .AddMcpServer(options =>
+    {
+        options.ServerInfo = new()
+        {
+            Name = "openreferral-api-mcp",
+            Version = "1.0.0"
+        };
+    })
+    .WithHttpTransport()
+    .WithOpenReferralToolsAndResources();
 
 // Add services to the container.
 builder.Services.AddSwaggerDocumentation(builder.Configuration);
@@ -125,28 +127,6 @@ builder.Services.AddRateLimiter(options =>
     });
 });
 
-// Configure HTTP client with environment-based security settings
-builder.Services.AddHttpClient(nameof(OpenApiValidationService), client =>
-{
-    client.DefaultRequestHeaders.Add("User-Agent", "OpenReferral-Validator/1.0");
-    client.Timeout = TimeSpan.FromMinutes(2);
-})
-.ConfigurePrimaryHttpMessageHandler(sp =>
-{
-    var securityOpts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SecurityOptions>>().Value;
-    var handler = new HttpClientHandler();
-
-    if (!securityOpts.ValidateSslCertificates)
-    {
-        handler.ServerCertificateCustomValidationCallback = (sender, cert, chain, sslPolicyErrors) => true;
-    }
-
-    handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-
-    return handler;
-});
-
-builder.Services.AddHttpClient();
 builder.Services.AddControllers()
     .ConfigureApplicationPartManager(manager =>
     {
@@ -198,40 +178,10 @@ healthChecksBuilder.AddCheck<FeedValidationHealthCheck>(
     "feed-validation",
     tags: serviceHealthTags);
 
-// Services
-builder.Services.AddScoped<IPathParsingService, PathParsingService>();
-builder.Services.AddSingleton<IRequestProcessingService, RequestProcessingService>();
+// Web-host background & warmup services
 builder.Services.AddSingleton<ISchemaWarmupStatusTracker, SchemaWarmupStatusTracker>();
 builder.Services.AddSingleton<ISchemaWarmupStatusProvider>(sp => sp.GetRequiredService<ISchemaWarmupStatusTracker>());
-
-// Schema Resolver Service - resolves $ref in remote schema files for runtime schema validation
-builder.Services.AddScoped<IRemoteSchemaLoader>(sp => new RemoteSchemaLoader(
-    sp.GetRequiredService<IHttpClientFactory>(),
-    sp.GetRequiredService<ILogger<RemoteSchemaLoader>>(),
-    sp.GetRequiredService<IMemoryCache>(),
-    sp.GetRequiredService<IOptions<CacheOptions>>(),
-    sp.GetService<IOptions<SchemaResolutionOptions>>()?.Value?.KnownJsonSchemaUrls,
-    sp.GetService<IOptions<SchemaResolutionOptions>>()?.Value?.WarnOnUnknownJsonSchemaDraft ?? true
-));
-builder.Services.AddScoped<ISchemaResolverService, SchemaResolverService>();
 builder.Services.AddHostedService<SchemaWarmupBackgroundService>();
-
-builder.Services.AddScoped<IJsonValidatorService, JsonValidatorService>();
-builder.Services.AddScoped<IAuthenticationValidationService, AuthenticationValidationService>();
-builder.Services.AddScoped<IOpenApiSpecificationService, OpenApiSpecificationService>();
-builder.Services.AddScoped<IHsdsComplianceService, HsdsComplianceService>();
-builder.Services.AddScoped<IEndpointTestingService, EndpointTestingService>();
-builder.Services.AddScoped<IOpenApiValidationService, OpenApiValidationService>();
-
-builder.Services.AddScoped<IProfileDiscoveryService, ProfileDiscoveryService>();
-builder.Services.AddScoped<IOpenReferralUKValidationResponseMapper, OpenReferralUKValidationResponseMapper>();
-
-// Memory Cache configuration
-builder.Services.AddMemoryCache(options =>
-{
-    var cacheOpts = builder.Configuration.GetSection(CacheOptions.SectionName).Get<CacheOptions>() ?? new CacheOptions();
-    options.SizeLimit = cacheOpts.MaxSizeMB * 1024 * 1024; // Convert MB to bytes
-});
 
 // Exception Handlers
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -312,6 +262,12 @@ if (hasHttpsInUrls || hasExplicitHttpsPort || hasKestrelHttpsEndpoint)
 app.UseResponseCaching();
 app.UseOutputCache();
 app.UseRateLimiter();
+
+var mcpOptions = app.Configuration.GetSection(OpenReferralMcpOptions.SectionName).Get<OpenReferralMcpOptions>() ?? new OpenReferralMcpOptions();
+if (mcpOptions.Enabled)
+{
+    app.MapMcp(mcpOptions.EndpointPath).RequireRateLimiting("fixed");
+}
 
 app.MapControllerRoute(name: "default", pattern: "{controller}/{action=Index}/{id?}");
 
