@@ -4,6 +4,7 @@ WORKDIR /app
 # Copy csproj files and restore dependencies
 COPY OpenReferralApi/OpenReferralApi.csproj OpenReferralApi/
 COPY OpenReferralApi.Core/OpenReferralApi.Core.csproj OpenReferralApi.Core/
+COPY OpenReferralApi.Mcp.Core/OpenReferralApi.Mcp.Core.csproj OpenReferralApi.Mcp.Core/
 RUN dotnet restore OpenReferralApi/OpenReferralApi.csproj
 
 # Copy everything else

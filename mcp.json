@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "openreferral": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "openreferral-mcp"]
+    }
+  }
+}

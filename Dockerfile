@@ -1,4 +1,4 @@
-﻿# Build arguments for versioning and metadata
+# Build arguments for versioning and metadata
 ARG BUILD_VERSION=1.0.0
 ARG BUILD_DATE
 ARG VCS_REF
@@ -23,6 +23,7 @@ WORKDIR /src
 # Copy only project files first for better layer caching
 COPY ["OpenReferralApi/OpenReferralApi.csproj", "OpenReferralApi/"]
 COPY ["OpenReferralApi.Core/OpenReferralApi.Core.csproj", "OpenReferralApi.Core/"]
+COPY ["OpenReferralApi.Mcp.Core/OpenReferralApi.Mcp.Core.csproj", "OpenReferralApi.Mcp.Core/"]
 COPY ["OpenReferralApi.Tests/OpenReferralApi.Tests.csproj", "OpenReferralApi.Tests/"]
 
 # Restore dependencies (cached unless project files change)

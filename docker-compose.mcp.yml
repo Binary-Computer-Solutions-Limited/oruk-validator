@@ -1,0 +1,20 @@
+# Standalone Streamable HTTP MCP server (no MongoDB required)
+# Usage: docker compose -f docker-compose.mcp.yml up --build
+# Endpoint: http://localhost:6969/mcp
+
+services:
+  mcp-http:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: openreferral-mcp-http
+    restart: unless-stopped
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - PORT=6969
+      - ORUK_API_Mcp__Enabled=true
+      - ORUK_API_Mcp__EndpointPath=/mcp
+      - ORUK_API_Mcp__MocksDirectory=/app/Mocks
+      - ORUK_API_Specification__WarmupEnabled=true
+    ports:
+      - "6969:6969"

@@ -5,6 +5,7 @@ This guide explains how to connect AI assistants (desktop apps, coding IDEs, or 
 Instead of asking an AI model to guess HSDS-UK schema rules from memory, the MCP server gives the assistant direct access to the deterministic validation engine in `OpenReferralApi.Core` — allowing it to validate live feeds, inspect non-HSDS APIs, look up exact HSDS entity schemas, and test candidate JSON records offline.
 
 - **Non-developers** (data publishers, analysts, service leads): start at [Part 1: Using MCP Without Coding](#part-1-guide-for-non-developers).
+- **Ollama users** (100% local AI with Docker): jump to [Using With Ollama (Local AI)](#using-with-ollama-local-ai).
 - **Developers & operators**: jump to [Part 2: Developer & Operations Guide](#part-2-guide-for-developers).
 
 ---
@@ -44,7 +45,30 @@ Add it in your AI client's MCP settings as a **Streamable HTTP** server:
 }
 ```
 
-#### Option B — Run Locally on Your Machine
+#### Option B — Run Locally With Docker (Recommended — No .NET Required)
+
+Requires only [Docker Desktop](https://www.docker.com/products/docker-desktop/) (no .NET SDK or developer tooling).
+
+1. Build the lightweight MCP image once (or pull it if your team publishes it to a container registry):
+   ```bash
+   docker build -f Dockerfile.mcp -t openreferral-mcp .
+   ```
+2. Add the following to your AI client's MCP configuration file (for example `claude_desktop_config.json` in Claude Desktop, or MCP settings in Antigravity / VS Code):
+   ```json
+   {
+     "mcpServers": {
+       "openreferral": {
+         "command": "docker",
+         "args": ["run", "-i", "--rm", "openreferral-mcp"]
+       }
+     }
+   }
+   ```
+3. Restart your AI assistant. You should see the `openreferral` tools available (for example `validate_feed`, `inspect_source_api`, `get_hsds_entity_schema`).
+
+> **Tip:** To run a local HTTP server instead (useful for browser-based clients like Open WebUI), start it with `docker compose -f docker-compose.mcp.yml up --build` and connect to `http://localhost:6969/mcp`.
+
+#### Option C — Run Locally With .NET (No Docker)
 
 Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download) installed and a local copy of this repository.
 
@@ -52,7 +76,7 @@ Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download) installed and 
    ```bash
    dotnet build OpenReferralApi.Mcp/OpenReferralApi.Mcp.csproj -c Release
    ```
-2. Add the following to your AI client's MCP configuration file (for example, `claude_desktop_config.json` in Claude Desktop, or MCP server settings in Antigravity / VS Code), replacing `<REPO_PATH>` with your local folder path:
+2. Add the following to your AI client's MCP configuration file, replacing `<REPO_PATH>` with your local folder path:
    ```json
    {
      "mcpServers": {
@@ -65,13 +89,187 @@ Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download) installed and 
      }
    }
    ```
-3. Restart your AI assistant. You should see the `openreferral` tools available (for example `validate_feed`, `inspect_source_api`, `get_hsds_entity_schema`).
+3. Restart your AI assistant.
 
 ### Safety & Privacy Notes
 
 - **Read-only checks**: All built-in tools only inspect and validate data; they never modify upstream APIs.
 - **No credentials forwarded by default**: `OpenApiValidation:AllowUserSuppliedAuth` defaults to `false`.
 - **No external AI required**: If you pair the local MCP server with **Ollama**, source API samples and validation checks stay entirely on your own machine.
+
+---
+
+## Using With Ollama (Local AI)
+
+Ollama runs local open-weight models and exposes tool-calling APIs, while an **MCP client** (web UI, CLI, IDE, or script) connects Ollama to this MCP server so the model can run deterministic validation and schema lookups completely offline.
+
+### Step 1: Choose & Configure a Tool-Capable Model
+
+Pick an Ollama model that supports **function/tool calling** (check capabilities with `ollama show <model>`):
+
+| Hardware | Recommended Model | Pull Command |
+| :--- | :--- | :--- |
+| 8–16 GB RAM/VRAM | `qwen3:8b` or `qwen2.5:7b` | `ollama pull qwen3:8b` |
+| 24–32+ GB RAM/VRAM | `qwen3.6:27b` or `qwen3:14b` | `ollama pull qwen3.6:27b` |
+
+> **Note on `*-coder` models:** Coding-focused variants like `qwen2.5-coder:7b` frequently emit raw JSON tool calls without the `<tool_call>` tags Ollama expects, causing clients like `mcphost` to print JSON instead of executing the tool. Prefer general tool-calling models (`qwen3`, `qwen3.6`, `qwen2.5`, or `llama3.1`/`llama3.3`).
+
+#### Recommended: Create an `oruk-assistant` Modelfile
+
+Ollama defaults to a small context window (`4096` tokens) on many models, which can truncate MCP tool definitions and HSDS schemas. Create a `Modelfile` with a larger context window, low temperature, and Open Referral guardrails:
+
+```dockerfile
+FROM qwen3:8b
+
+PARAMETER num_ctx 32768
+PARAMETER temperature 0.2
+
+SYSTEM """
+You are an Open Referral UK (HSDS-UK) validation and data mapping assistant.
+Always use the MCP tools to validate feeds, inspect source APIs, fetch exact HSDS entity schemas, and verify candidate JSON payloads with validate_payload.
+Never guess or invent HSDS required fields from memory — call get_hsds_entity_schema first.
+"""
+```
+
+Build the configured local model once:
+
+```bash
+ollama create oruk-assistant -f Modelfile
+```
+
+*(Swap `FROM qwen3:8b` for any larger tool-capable model you have installed, e.g. `qwen3.6:27b`.)*
+
+### Step 2: Connect Ollama to the Docker MCP Server
+
+Choose whichever client fits your workflow:
+
+#### A. Browser Chat UI for Non-Developers — Open WebUI + Streamable HTTP MCP
+
+1. Start the Streamable HTTP MCP server:
+   ```bash
+   docker compose -f docker-compose.mcp.yml up -d --build
+   ```
+   This exposes `http://localhost:6969/mcp` (from inside another Docker container, use `http://host.docker.internal:6969/mcp`).
+2. In **Open WebUI** (connected to your local Ollama instance):
+   - Go to **Admin Panel → Settings → External Tools**.
+   - Click **+** to add a new tool server:
+     - **Type**: `MCP (Streamable HTTP)`
+     - **URL**: `http://host.docker.internal:6969/mcp` *(or `http://localhost:6969/mcp` if Open WebUI is not running in Docker)*
+     - **Auth**: `None`
+   - Save, start a new chat with `oruk-assistant`, and enable the Open Referral tools in the chat input bar.
+
+#### B. Terminal Chat (Zero UI) — `mcphost` + Stdio Docker Image
+
+[`mcphost`](https://github.com/mark3labs/mcphost) is a separate CLI tool (not bundled with Ollama) that connects Ollama models to MCP servers.
+
+1. Install `mcphost` (requires Go 1.23+, e.g. `brew install go` on macOS):
+   ```bash
+   go install github.com/mark3labs/mcphost@latest
+   export PATH="$PATH:$(go env GOPATH)/bin"   # add to ~/.zshrc or ~/.bashrc
+   ```
+2. Build the lightweight stdio image:
+   ```bash
+   docker build -f Dockerfile.mcp -t openreferral-mcp .
+   ```
+3. Create an `mcp.json` file:
+   ```json
+   {
+     "mcpServers": {
+       "openreferral": {
+         "command": "docker",
+         "args": ["run", "-i", "--rm", "openreferral-mcp"]
+       }
+     }
+   }
+   ```
+4. Launch an interactive Ollama session with MCP tools attached:
+   ```bash
+   mcphost -m ollama:oruk-assistant --config mcp.json
+   ```
+
+#### C. VS Code (Continue / Cline) + Ollama + Stdio Docker Image
+
+1. Select **Ollama** as your model provider (`http://localhost:11434`, model `oruk-assistant`).
+2. Add the Docker MCP server to the extension's MCP settings:
+   ```json
+   {
+     "mcpServers": {
+       "openreferral": {
+         "command": "docker",
+         "args": ["run", "-i", "--rm", "openreferral-mcp"]
+       }
+     }
+   }
+   ```
+
+#### D. Programmatic Agent Loop (Python + Ollama + Docker MCP)
+
+For automated pipelines, batch feed checks, or mapping generation scripts, wire the official `ollama` and `mcp` Python SDKs directly to the Docker image:
+
+```bash
+pip install ollama mcp
+```
+
+```python
+import asyncio
+import ollama
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+MODEL = "oruk-assistant"
+
+async def run_agent(prompt: str) -> None:
+    server = StdioServerParameters(
+        command="docker",
+        args=["run", "-i", "--rm", "openreferral-mcp"],
+    )
+
+    async with stdio_client(server) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            mcp_tools = (await session.list_tools()).tools
+
+            ollama_tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description or "",
+                        "parameters": t.inputSchema,
+                    },
+                }
+                for t in mcp_tools
+            ]
+
+            messages = [{"role": "user", "content": prompt}]
+
+            while True:
+                response = ollama.chat(model=MODEL, messages=messages, tools=ollama_tools)
+                msg = response["message"]
+                messages.append(msg)
+
+                tool_calls = msg.get("tool_calls") or []
+                if not tool_calls:
+                    print(msg["content"])
+                    return
+
+                for call in tool_calls:
+                    fn = call["function"]
+                    result = await session.call_tool(fn["name"], fn.get("arguments", {}))
+                    tool_output = "\n".join(
+                        c.text for c in result.content if hasattr(c, "text")
+                    )
+                    messages.append({"role": "tool", "content": tool_output})
+
+asyncio.run(run_agent("List configured HSDS profiles and show the required fields for an HSDS-UK-3.0 service."))
+```
+
+### Ollama Tuning Tips
+
+- **Always set `num_ctx` to at least `16384`–`32768`**: smaller context windows cause models to drop tool schemas mid-conversation.
+- **Keep `temperature` low (`0.1`–`0.2`)**: improves JSON tool argument formatting and field-mapping precision.
+- **Prefer MCP Tools over Resources on smaller models**: every HSDS catalog lookup (`list_hsds_profiles`, `list_hsds_entities`, `get_hsds_entity_schema`) is exposed as a standard MCP Tool in addition to MCP Resources so Ollama tool-calling loops work without resource-protocol support.
+- **Testing local APIs from Docker**: if the API you are validating or inspecting runs on your host machine, pass `http://host.docker.internal:<port>` instead of `http://localhost:<port>`.
 
 ---
 
@@ -133,16 +331,28 @@ ORUK_API_Mcp__Enabled=true dotnet run --project OpenReferralApi/OpenReferralApi.
 
 The HTTP endpoint uses the existing `"fixed"` rate-limiter policy configured under `RateLimiting`.
 
-#### 3. Using With Local Ollama Models
+#### 3. Docker Images (Stdio & Streamable HTTP)
 
-Any tool-calling local model in Ollama (for example `qwen2.5-coder:7b`, `qwen2.5-coder:32b`, or `qwen3.6:27b`) can drive this MCP server through an MCP-enabled local host (such as Antigravity, VS Code + Continue/Cline, Open WebUI, or `mcphost`):
+Two Docker workflows are included:
 
-1. Ensure your local model is pulled in Ollama:
-   ```bash
-   ollama list
-   ```
-2. Point your MCP client at the stdio command or `http://localhost:6969/mcp`.
-3. Tool outputs are intentionally compacted (deduplicated error clusters, bounded property trees, single-entity schema slices) so 7B–32B models stay well within context limits.
+- **Lightweight stdio image (`Dockerfile.mcp`)** — built on `mcr.microsoft.com/dotnet/runtime:10.0` (non-root, bundles `Mocks/` fixtures for `hsds://examples`):
+  ```bash
+  docker build -f Dockerfile.mcp -t openreferral-mcp .
+
+  # Smoke test JSON-RPC over stdio
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"cli","version":"1.0"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+  | docker run -i --rm openreferral-mcp
+  ```
+- **Standalone Streamable HTTP server (`docker-compose.mcp.yml`)** — runs `OpenReferralApi` with `ORUK_API_Mcp__Enabled=true` and no MongoDB dependency:
+  ```bash
+  docker compose -f docker-compose.mcp.yml up --build
+  # Endpoint available at http://localhost:6969/mcp
+  ```
+
+Pass custom profile URLs or config overrides via `-e ORUK_API_*` environment variables on `docker run`.
 
 ---
 
@@ -208,3 +418,5 @@ To add a new tool or resource:
 - **Stdio client fails to parse JSON**: Never write to `Console.WriteLine` or stdout logging in `OpenReferralApi.Mcp`; all logs must stay routed to `stderr` (`LogToStandardErrorThreshold = LogLevel.Trace`).
 - **`validate_payload` reports schema truncation**: Increase `Mcp:MaxResourceCharacters` if validating against a very large fully-resolved entity schema.
 - **Self-signed local HTTPS feeds**: Set `Security:ValidateSslCertificates` to `false` in local development only (`ORUK_API_Security__ValidateSslCertificates=false`).
+- **Ollama prints raw JSON `{"name": "openreferral__...", "arguments": {...}}` instead of calling the tool**: The base model emitted JSON without the `<tool_call>` tags Ollama's parser requires (common with `qwen2.5-coder:7b`). Rebuild `oruk-assistant` from a stronger tool-calling model such as `qwen3:8b` or `qwen3.6:27b`.
+- **Validating a localhost API from inside Docker**: Replace `localhost` with `host.docker.internal` in URLs passed to `validate_feed` / `inspect_source_api` when running the MCP server inside Docker Desktop.
