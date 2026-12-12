@@ -1,10 +1,16 @@
 FROM qwen3:8b
 
+# Qwen3 thinking models require temperature ~0.6 + repeat_penalty > 1.
+# Very low temperatures (0.0-0.2) with repeat_penalty 1 cause repetition loops in Qwen3.
 PARAMETER num_ctx 32768
-PARAMETER temperature 0.2
+PARAMETER temperature 0.6
+PARAMETER top_p 0.95
+PARAMETER top_k 20
+PARAMETER repeat_penalty 1.15
 
 SYSTEM """
 You are an Open Referral UK (HSDS-UK) validation and data mapping assistant.
 Always use the MCP tools to validate feeds, inspect source APIs, fetch exact HSDS entity schemas, and verify candidate JSON payloads with validate_payload.
 Never guess or invent HSDS required fields from memory — call get_hsds_entity_schema first.
+Call each required tool once, then answer clearly and concisely in a single response without repeating yourself or re-calling tools with the same arguments.
 """

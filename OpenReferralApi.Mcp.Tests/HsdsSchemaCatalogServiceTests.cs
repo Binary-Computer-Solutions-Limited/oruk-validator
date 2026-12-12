@@ -55,8 +55,9 @@ public class HsdsSchemaCatalogServiceTests
     }
     """;
 
-    private static HsdsSchemaCatalogService CreateCatalog(string? mocksDir = null)
+    private static HsdsSchemaCatalogService CreateCatalog(string? mocksDir = null, string? specJson = null)
     {
+        var responseJson = specJson ?? SampleSpecJson;
         var handlerMock = new Mock<HttpMessageHandler>();
         handlerMock.Protected()
             .Setup<Task<HttpResponseMessage>>(
@@ -65,7 +66,7 @@ public class HsdsSchemaCatalogServiceTests
                 ItExpr.IsAny<CancellationToken>())
             .ReturnsAsync(() => new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(SampleSpecJson, Encoding.UTF8, "application/json")
+                Content = new StringContent(responseJson, Encoding.UTF8, "application/json")
             });
 
         var httpFactory = new Mock<IHttpClientFactory>();
@@ -117,8 +118,79 @@ public class HsdsSchemaCatalogServiceTests
         var result = await CreateCatalog().ListEntitiesAsync("V3");
 
         Assert.That(result.Profile, Is.EqualTo("HSDS-UK-3.0"));
-        Assert.That(result.Entities, Is.EquivalentTo(new[] { "organization", "service" }));
+        Assert.That(result.Entities, Is.EquivalentTo(new[] { "organization", "service", "service_list" }));
         Assert.That(result.Endpoints, Contains.Item("GET /services"));
+    }
+
+    [Test]
+    public async Task GetEntitySchemaAsync_ResolvesPathBasedHsds3EntitiesAndCompactSummary()
+    {
+        const string hsds3StyleSpec = """
+        {
+          "openapi": "3.0.3",
+          "paths": {
+            "/services/{id}": {
+              "get": {
+                "responses": {
+                  "200": {
+                    "content": {
+                      "application/json": {
+                        "schema": {
+                          "type": "object",
+                          "required": ["id", "name", "status"],
+                          "properties": {
+                            "id": { "type": "string", "description": "Unique identifier" },
+                            "name": { "type": "string" },
+                            "status": { "type": "string" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "/service_at_locations/{id}": {
+              "get": {
+                "responses": {
+                  "200": {
+                    "content": {
+                      "application/json": {
+                        "schema": {
+                          "type": "object",
+                          "properties": {
+                            "location": {
+                              "type": "object",
+                              "required": ["id", "location_type"],
+                              "properties": {
+                                "id": { "type": "string" },
+                                "location_type": { "type": "string" }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "components": { "schemas": { "Page": { "type": "object" } } }
+        }
+        """;
+
+        var catalog = CreateCatalog(specJson: hsds3StyleSpec);
+
+        var serviceCompact = await catalog.GetEntitySchemaAsync("HSDS-UK-3.0", "service", includeFullSchema: false);
+        Assert.That(serviceCompact.Entity, Is.EqualTo("service"));
+        Assert.That(serviceCompact.RequiredFields, Is.EquivalentTo(new[] { "id", "name", "status" }));
+        Assert.That(serviceCompact.Properties["id"].Required, Is.True);
+        Assert.That(serviceCompact.SchemaJson, Is.Null);
+
+        var nestedLocation = await catalog.GetEntitySchemaAsync("HSDS-UK-3.0", "location", includeFullSchema: false);
+        Assert.That(nestedLocation.Entity, Is.EqualTo("location"));
+        Assert.That(nestedLocation.RequiredFields, Is.EquivalentTo(new[] { "id", "location_type" }));
     }
 
     [Test]

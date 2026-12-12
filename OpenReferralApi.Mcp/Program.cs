@@ -8,7 +8,9 @@ using OpenReferralApi.Mcp.Core.Extensions;
 
 var builder = Host.CreateApplicationBuilder(args);
 
+var appSettingsPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
 builder.Configuration
+    .AddJsonFile(appSettingsPath, optional: true, reloadOnChange: false)
     .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false)
     .AddEnvironmentVariables("ORUK_API_");
 

@@ -204,7 +204,7 @@ public class ValidationToolsTests
     public async Task ValidatePayloadAsync_LooksUpEntitySchemaFromCatalog()
     {
         _catalogMock
-            .Setup(c => c.GetEntitySchemaAsync("HSDS-UK-3.0", "service", It.IsAny<CancellationToken>()))
+            .Setup(c => c.GetEntitySchemaAsync("HSDS-UK-3.0", "service", true, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new HsdsEntitySchemaResult
             {
                 Profile = "HSDS-UK-3.0",

@@ -37,8 +37,8 @@ public sealed class HsdsSchemaResources(IHsdsSchemaCatalogService catalogService
         string entity,
         CancellationToken cancellationToken = default)
     {
-        var schema = await _catalogService.GetEntitySchemaAsync(profile, entity, cancellationToken);
-        return schema.SchemaJson;
+        var schema = await _catalogService.GetEntitySchemaAsync(profile, entity, includeFullSchema: true, cancellationToken);
+        return schema.SchemaJson ?? "{}";
     }
 
     [McpServerResource(UriTemplate = "hsds://examples", Name = "hsds_examples_index", MimeType = "application/json")]

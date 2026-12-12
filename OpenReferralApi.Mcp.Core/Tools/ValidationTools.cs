@@ -214,8 +214,8 @@ public sealed class ValidationTools(
         }
         else
         {
-            var entitySchema = await _catalogService.GetEntitySchemaAsync(profile, entity!, cancellationToken);
-            if (entitySchema.Truncated)
+            var entitySchema = await _catalogService.GetEntitySchemaAsync(profile, entity!, includeFullSchema: true, cancellationToken);
+            if (entitySchema.Truncated || string.IsNullOrWhiteSpace(entitySchema.SchemaJson))
             {
                 throw new InvalidOperationException(
                     $"Resolved schema for entity '{entitySchema.Entity}' exceeded Mcp:MaxResourceCharacters and was truncated; increase the limit to validate against it.");

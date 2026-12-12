@@ -121,13 +121,18 @@ Ollama defaults to a small context window (`4096` tokens) on many models, which 
 ```dockerfile
 FROM qwen3:8b
 
+# Qwen3 thinking models require temperature ~0.6 + repeat_penalty > 1 to avoid repetition loops.
 PARAMETER num_ctx 32768
-PARAMETER temperature 0.2
+PARAMETER temperature 0.6
+PARAMETER top_p 0.95
+PARAMETER top_k 20
+PARAMETER repeat_penalty 1.15
 
 SYSTEM """
 You are an Open Referral UK (HSDS-UK) validation and data mapping assistant.
 Always use the MCP tools to validate feeds, inspect source APIs, fetch exact HSDS entity schemas, and verify candidate JSON payloads with validate_payload.
 Never guess or invent HSDS required fields from memory — call get_hsds_entity_schema first.
+Call each required tool once, then answer clearly and concisely in a single response without repeating yourself or re-calling tools with the same arguments.
 """
 ```
 
@@ -184,8 +189,9 @@ Choose whichever client fits your workflow:
    ```
 4. Launch an interactive Ollama session with MCP tools attached:
    ```bash
-   mcphost -m ollama:oruk-assistant --config mcp.json
+   mcphost -m ollama:oruk-assistant --config mcp.json --stream=false
    ```
+   *(Pass `--stream=false` to prevent `mcphost`'s terminal box from re-printing repeatedly while streaming in IDE terminals.)*
 
 #### C. VS Code (Continue / Cline) + Ollama + Stdio Docker Image
 
@@ -267,7 +273,7 @@ asyncio.run(run_agent("List configured HSDS profiles and show the required field
 ### Ollama Tuning Tips
 
 - **Always set `num_ctx` to at least `16384`–`32768`**: smaller context windows cause models to drop tool schemas mid-conversation.
-- **Keep `temperature` low (`0.1`–`0.2`)**: improves JSON tool argument formatting and field-mapping precision.
+- **Qwen3 sampling settings**: for `qwen3` thinking models (`qwen3:8b`, `qwen3:14b`, `qwen3.6:27b`), use `temperature 0.6`, `top_p 0.95`, `top_k 20`, and `repeat_penalty 1.15` — very low temperatures (`0.0`–`0.2`) with `repeat_penalty 1` cause Qwen3 to repeat output loops. For non-thinking models (`qwen2.5`, `llama3.1`), `temperature 0.2` works well.
 - **Prefer MCP Tools over Resources on smaller models**: every HSDS catalog lookup (`list_hsds_profiles`, `list_hsds_entities`, `get_hsds_entity_schema`) is exposed as a standard MCP Tool in addition to MCP Resources so Ollama tool-calling loops work without resource-protocol support.
 - **Testing local APIs from Docker**: if the API you are validating or inspecting runs on your host machine, pass `http://host.docker.internal:<port>` instead of `http://localhost:<port>`.
 
@@ -418,5 +424,6 @@ To add a new tool or resource:
 - **Stdio client fails to parse JSON**: Never write to `Console.WriteLine` or stdout logging in `OpenReferralApi.Mcp`; all logs must stay routed to `stderr` (`LogToStandardErrorThreshold = LogLevel.Trace`).
 - **`validate_payload` reports schema truncation**: Increase `Mcp:MaxResourceCharacters` if validating against a very large fully-resolved entity schema.
 - **Self-signed local HTTPS feeds**: Set `Security:ValidateSslCertificates` to `false` in local development only (`ORUK_API_Security__ValidateSslCertificates=false`).
+- **Response repeats multiple times while working in `mcphost` + `qwen3:8b`**: Pass `--stream=false` to `mcphost` (stops terminal box redraw duplication during streaming) and ensure your `Modelfile` uses `temperature 0.6` and `repeat_penalty 1.15` (low temperatures cause repetition loops in Qwen3 thinking models).
 - **Ollama prints raw JSON `{"name": "openreferral__...", "arguments": {...}}` instead of calling the tool**: The base model emitted JSON without the `<tool_call>` tags Ollama's parser requires (common with `qwen2.5-coder:7b`). Rebuild `oruk-assistant` from a stronger tool-calling model such as `qwen3:8b` or `qwen3.6:27b`.
 - **Validating a localhost API from inside Docker**: Replace `localhost` with `host.docker.internal` in URLs passed to `validate_feed` / `inspect_source_api` when running the MCP server inside Docker Desktop.

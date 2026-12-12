@@ -23,10 +23,11 @@ public sealed class HsdsCatalogTools(IHsdsSchemaCatalogService catalogService)
         _catalogService.ListEntitiesAsync(profile, cancellationToken);
 
     [McpServerTool(Name = "get_hsds_entity_schema")]
-    [Description("Returns the resolved JSON Schema slice for a single HSDS entity (e.g. service, organization, location) so mapping agents can inspect exact required fields without loading the entire specification.")]
+    [Description("Returns the required fields and compact property summary for a single HSDS entity (e.g. service, organization, location, service_at_location, taxonomy, taxonomy_term). Set includeFullSchema=true only when you need the complete raw JSON Schema.")]
     public Task<HsdsEntitySchemaResult> GetHsdsEntitySchemaAsync(
-        [Description("Entity or schema name (e.g. service, organization, location, taxonomy_term).")] string entity,
+        [Description("Entity or schema name (e.g. service, organization, location, service_at_location, taxonomy_term).")] string entity,
         [Description("HSDS profile version (e.g. HSDS-UK-3.0). Uses default profile if omitted.")] string? profile = null,
+        [Description("Include the full raw JSON Schema string (default false to keep responses compact for local models).")] bool includeFullSchema = false,
         CancellationToken cancellationToken = default) =>
-        _catalogService.GetEntitySchemaAsync(profile, entity, cancellationToken);
+        _catalogService.GetEntitySchemaAsync(profile, entity, includeFullSchema, cancellationToken);
 }

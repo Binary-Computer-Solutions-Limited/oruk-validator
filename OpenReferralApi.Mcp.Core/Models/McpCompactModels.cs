@@ -186,6 +186,18 @@ public sealed class HsdsEntityListResult
     public List<string> Endpoints { get; init; } = [];
 }
 
+public sealed class HsdsPropertySummary
+{
+    [JsonPropertyName("type")]
+    public string Type { get; init; } = "unknown";
+
+    [JsonPropertyName("required")]
+    public bool Required { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+}
+
 public sealed class HsdsEntitySchemaResult
 {
     [JsonPropertyName("profile")]
@@ -197,8 +209,14 @@ public sealed class HsdsEntitySchemaResult
     [JsonPropertyName("resolvedFrom")]
     public string ResolvedFrom { get; init; } = string.Empty;
 
+    [JsonPropertyName("requiredFields")]
+    public List<string> RequiredFields { get; init; } = [];
+
+    [JsonPropertyName("properties")]
+    public Dictionary<string, HsdsPropertySummary> Properties { get; init; } = [];
+
     [JsonPropertyName("schema")]
-    public string SchemaJson { get; init; } = string.Empty;
+    public string? SchemaJson { get; init; }
 
     [JsonPropertyName("truncated")]
     public bool Truncated { get; init; }
@@ -231,20 +249,18 @@ public static class CompactErrorClusterBuilder
                 Path = g.Key.Path,
                 Message = g.Key.Message,
                 Occurrences = g.Count(),
-                SampleRecordIds = g
+                SampleRecordIds = [.. g
                     .Select(x => x.Error.RecordId)
                     .Where(id => !string.IsNullOrWhiteSpace(id))
                     .Cast<string>()
                     .Distinct(StringComparer.Ordinal)
-                    .Take(5)
-                    .ToList(),
-                Endpoints = g
+                    .Take(5)],
+                Endpoints = [.. g
                     .Select(x => x.Endpoint)
                     .Where(ep => !string.IsNullOrWhiteSpace(ep))
                     .Cast<string>()
                     .Distinct(StringComparer.Ordinal)
-                    .Take(5)
-                    .ToList()
+                    .Take(5)]
             })
             .ToList();
 

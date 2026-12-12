@@ -18,7 +18,11 @@ public interface IHsdsSchemaCatalogService
 
     Task<HsdsEntityListResult> ListEntitiesAsync(string? profile, CancellationToken cancellationToken = default);
 
-    Task<HsdsEntitySchemaResult> GetEntitySchemaAsync(string? profile, string entity, CancellationToken cancellationToken = default);
+    Task<HsdsEntitySchemaResult> GetEntitySchemaAsync(
+        string? profile,
+        string entity,
+        bool includeFullSchema = true,
+        CancellationToken cancellationToken = default);
 
     Task<string> GetMockExampleAsync(string variant, string name, CancellationToken cancellationToken = default);
 
@@ -129,7 +133,11 @@ public sealed class HsdsSchemaCatalogService(
         };
     }
 
-    public async Task<HsdsEntitySchemaResult> GetEntitySchemaAsync(string? profile, string entity, CancellationToken cancellationToken = default)
+    public async Task<HsdsEntitySchemaResult> GetEntitySchemaAsync(
+        string? profile,
+        string entity,
+        bool includeFullSchema = true,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(entity))
         {
@@ -143,20 +151,37 @@ public sealed class HsdsSchemaCatalogService(
         var (matchedName, schemaNode, resolvedFrom) = FindEntitySchema(spec, schemas, entity.Trim());
         if (schemaNode is null)
         {
-            var available = string.Join(", ", schemas.Keys.Take(20));
-            throw new KeyNotFoundException($"Entity schema '{entity}' was not found in profile '{resolvedProfile}'. Available schemas: {available}");
+            // Try dereferencing top-level path entities to locate nested sub-entities (e.g. "location" inside service_at_location)
+            (matchedName, schemaNode, resolvedFrom) = await FindNestedSubEntityAsync(schemas, entity.Trim(), cancellationToken);
         }
 
-        var rawJson = schemaNode.ToJsonString(CompactJsonOptions);
-        var maxChars = _mcpOptions.MaxResourceCharacters;
-        var truncated = maxChars > 0 && rawJson.Length > maxChars;
-        var outputJson = truncated ? rawJson[..maxChars] : rawJson;
+        if (schemaNode is null)
+        {
+            var available = string.Join(", ", schemas.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).Take(25));
+            throw new KeyNotFoundException($"Entity schema '{entity}' was not found in profile '{resolvedProfile}'. Available entities: {available}");
+        }
+
+        schemaNode = await DereferenceRootSchemaAsync(spec, schemaNode, cancellationToken);
+
+        var (requiredFields, propertiesSummary) = SummarizeEntitySchema(schemaNode);
+
+        string? outputJson = null;
+        var truncated = false;
+        if (includeFullSchema)
+        {
+            var rawJson = schemaNode.ToJsonString(CompactJsonOptions);
+            var maxChars = _mcpOptions.MaxResourceCharacters;
+            truncated = maxChars > 0 && rawJson.Length > maxChars;
+            outputJson = truncated ? rawJson[..maxChars] : rawJson;
+        }
 
         return new HsdsEntitySchemaResult
         {
             Profile = resolvedProfile,
             Entity = matchedName,
             ResolvedFrom = resolvedFrom,
+            RequiredFields = requiredFields,
+            Properties = propertiesSummary,
             SchemaJson = outputJson,
             Truncated = truncated
         };
@@ -254,9 +279,9 @@ public sealed class HsdsSchemaCatalogService(
         throw new KeyNotFoundException($"Unknown HSDS profile '{profile}'. Configured profiles: {known}");
     }
 
-    private static Dictionary<string, JsonNode> ExtractSchemaMap(JsonObject spec)
+    private static Dictionary<string, (JsonNode Schema, string Source)> ExtractSchemaMap(JsonObject spec)
     {
-        var map = new Dictionary<string, JsonNode>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, (JsonNode Schema, string Source)>(StringComparer.OrdinalIgnoreCase);
 
         var schemasObj = (spec["components"] as JsonObject)?["schemas"] as JsonObject
                          ?? spec["definitions"] as JsonObject;
@@ -266,7 +291,26 @@ public sealed class HsdsSchemaCatalogService(
             {
                 if (node is not null)
                 {
-                    map[name] = node;
+                    map[name] = (node, $"components.schemas.{name}");
+                }
+            }
+        }
+
+        // HSDS-UK 3.0 defines primary entities on GET endpoint responses (e.g. /services/{id}, /organizations/{id})
+        if (spec["paths"] is JsonObject pathsObj)
+        {
+            foreach (var (path, pathNode) in pathsObj)
+            {
+                var responseSchema = ExtractGet200Schema(pathNode as JsonObject);
+                if (responseSchema is null)
+                {
+                    continue;
+                }
+
+                var derivedName = DeriveEntityNameFromPath(path);
+                if (!string.IsNullOrWhiteSpace(derivedName) && !map.ContainsKey(derivedName))
+                {
+                    map[derivedName] = (responseSchema, $"paths.{path}.get.responses.200");
                 }
             }
         }
@@ -274,31 +318,94 @@ public sealed class HsdsSchemaCatalogService(
         return map;
     }
 
+    private static string? DeriveEntityNameFromPath(string path)
+    {
+        var trimmed = path.Trim('/');
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return "api_details";
+        }
+
+        var segments = trimmed.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var hasIdParam = segments.Length >= 2 && segments[^1].StartsWith('{') && segments[^1].EndsWith('}');
+        var collectionSegment = hasIdParam ? segments[^2] : segments[^1];
+
+        if (hasIdParam)
+        {
+            return Singularize(collectionSegment);
+        }
+
+        return $"{Singularize(collectionSegment)}_list";
+    }
+
+    private static string Singularize(string segment)
+    {
+        if (segment.EndsWith("ies", StringComparison.OrdinalIgnoreCase) && segment.Length > 3)
+        {
+            return $"{segment[..^3]}y";
+        }
+
+        if (segment.EndsWith('s') && segment.Length > 1)
+        {
+            return segment[..^1];
+        }
+
+        return segment;
+    }
+
     private static (string MatchedName, JsonNode? Schema, string ResolvedFrom) FindEntitySchema(
         JsonObject spec,
-        Dictionary<string, JsonNode> schemas,
+        Dictionary<string, (JsonNode Schema, string Source)> schemas,
         string requested)
     {
-        // 1. Exact match in components.schemas / definitions
+        // 1. Exact match in schemas (components.schemas + derived path entities)
         if (schemas.TryGetValue(requested, out var exact))
         {
-            return (requested, exact, $"components.schemas.{requested}");
+            return (requested, exact.Schema, exact.Source);
         }
 
         // 2. Normalized singular/plural or underscore/hyphen match
         var normalized = NormalizeName(requested);
-        foreach (var (name, node) in schemas)
+        var normalizedSingular = NormalizeName(Singularize(requested));
+        foreach (var (name, entry) in schemas)
         {
             var candidate = NormalizeName(name);
+            var candidateSingular = NormalizeName(Singularize(name));
             if (candidate == normalized ||
-                candidate == normalized.TrimEnd('s') ||
-                candidate.TrimEnd('s') == normalized)
+                candidate == normalizedSingular ||
+                candidateSingular == normalized ||
+                candidateSingular == normalizedSingular)
             {
-                return (name, node, $"components.schemas.{name}");
+                return (name, entry.Schema, entry.Source);
             }
         }
 
-        // 3. Fallback: match GET path response schema (e.g. "/services/{id}" or "/services")
+        // 3. Match nested sub-entity property (e.g. "location" inside service_at_location.properties.location)
+        foreach (var (parentName, entry) in schemas)
+        {
+            if (entry.Schema is JsonObject parentObj &&
+                parentObj["properties"] is JsonObject propsObj)
+            {
+                foreach (var (propName, propSchema) in propsObj)
+                {
+                    if (propSchema is not JsonObject propObj)
+                    {
+                        continue;
+                    }
+
+                    var propNorm = NormalizeName(propName);
+                    if (propNorm == normalized || propNorm == normalizedSingular)
+                    {
+                        var targetSchema = string.Equals(propObj["type"]?.GetValue<string>(), "array", StringComparison.OrdinalIgnoreCase)
+                            ? propObj["items"] ?? propObj
+                            : propObj;
+                        return (propName, targetSchema, $"{entry.Source}.properties.{propName}");
+                    }
+                }
+            }
+        }
+
+        // 4. Fallback: match raw GET path (e.g. "/services/{id}" or "/services")
         if (spec["paths"] is JsonObject pathsObj)
         {
             var targetPath = requested.StartsWith('/') ? requested : $"/{requested}";
@@ -319,6 +426,224 @@ public sealed class HsdsSchemaCatalogService(
         }
 
         return (requested, null, string.Empty);
+    }
+
+    private async Task<JsonNode> DereferenceRootSchemaAsync(
+        JsonObject rootSpec,
+        JsonNode schemaNode,
+        CancellationToken cancellationToken)
+    {
+        var current = schemaNode;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (var depth = 0; depth < 8; depth++)
+        {
+            if (current is not JsonObject obj ||
+                obj["$ref"] is not JsonValue refVal ||
+                refVal.GetValue<string>() is not { Length: > 0 } refString)
+            {
+                break;
+            }
+
+            if (!visited.Add(refString))
+            {
+                break;
+            }
+
+            JsonNode? resolved = null;
+            if (refString.StartsWith("#/", StringComparison.Ordinal))
+            {
+                resolved = ResolveInternalPointer(rootSpec, refString);
+            }
+            else if (Uri.TryCreate(refString, UriKind.Absolute, out _))
+            {
+                resolved = await _schemaResolverService.ResolveNodeRefAsync(refString);
+                if (resolved is null)
+                {
+                    // Fallback direct HTTP fetch if ResolveNodeRefAsync returns null
+                    var client = _httpClientFactory.CreateClient(nameof(OpenApiValidationService));
+                    var json = await client.GetStringAsync(refString, cancellationToken);
+                    resolved = JsonNode.Parse(json);
+                }
+            }
+
+            if (resolved is null)
+            {
+                break;
+            }
+
+            current = resolved;
+        }
+
+        return current;
+    }
+
+    private async Task<(string MatchedName, JsonNode? Schema, string ResolvedFrom)> FindNestedSubEntityAsync(
+        Dictionary<string, (JsonNode Schema, string Source)> schemas,
+        string requested,
+        CancellationToken cancellationToken)
+    {
+        var normalized = NormalizeName(requested);
+        var normalizedSingular = NormalizeName(Singularize(requested));
+
+        foreach (var (_, entry) in schemas)
+        {
+            if (entry.Schema is not JsonObject entryObj ||
+                entryObj["$ref"] is not JsonValue refVal ||
+                refVal.GetValue<string>() is not { Length: > 0 } refString ||
+                !Uri.TryCreate(refString, UriKind.Absolute, out _))
+            {
+                continue;
+            }
+
+            var resolved = await _schemaResolverService.ResolveNodeRefAsync(refString);
+            if (resolved is not JsonObject resolvedObj || resolvedObj["properties"] is not JsonObject propsObj)
+            {
+                continue;
+            }
+
+            foreach (var (propName, propSchema) in propsObj)
+            {
+                if (propSchema is not JsonObject propObj)
+                {
+                    continue;
+                }
+
+                var propNorm = NormalizeName(propName);
+                var propNormSingular = NormalizeName(Singularize(propName));
+                if (propNorm == normalized || propNorm == normalizedSingular ||
+                    propNormSingular == normalized || propNormSingular == normalizedSingular)
+                {
+                    var target = string.Equals(propObj["type"]?.GetValue<string>(), "array", StringComparison.OrdinalIgnoreCase)
+                        ? propObj["items"] ?? propObj
+                        : propObj;
+                    return (propName, target, $"{entry.Source}.properties.{propName}");
+                }
+            }
+        }
+
+        return (requested, null, string.Empty);
+    }
+
+    private static JsonNode? ResolveInternalPointer(JsonObject root, string pointer)
+    {
+        var segments = pointer[2..].Split('/', StringSplitOptions.RemoveEmptyEntries);
+        JsonNode? current = root;
+        foreach (var rawSegment in segments)
+        {
+            var segment = rawSegment.Replace("~1", "/").Replace("~0", "~");
+            if (current is JsonObject obj && obj.TryGetPropertyValue(segment, out var next))
+            {
+                current = next;
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return current;
+    }
+
+    private static (List<string> RequiredFields, Dictionary<string, HsdsPropertySummary> Properties) SummarizeEntitySchema(JsonNode schemaNode)
+    {
+        var requiredSet = new HashSet<string>(StringComparer.Ordinal);
+        var properties = new Dictionary<string, HsdsPropertySummary>(StringComparer.Ordinal);
+
+        CollectObjectSchemaFields(schemaNode as JsonObject, requiredSet, properties);
+
+        return (requiredSet.OrderBy(r => r, StringComparer.Ordinal).ToList(), properties);
+    }
+
+    private static void CollectObjectSchemaFields(
+        JsonObject? schemaObj,
+        HashSet<string> requiredSet,
+        Dictionary<string, HsdsPropertySummary> properties)
+    {
+        if (schemaObj is null)
+        {
+            return;
+        }
+
+        if (schemaObj["required"] is JsonArray reqArray)
+        {
+            foreach (var item in reqArray)
+            {
+                var name = item?.GetValue<string>();
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    requiredSet.Add(name);
+                }
+            }
+        }
+
+        if (schemaObj["allOf"] is JsonArray allOf)
+        {
+            foreach (var sub in allOf)
+            {
+                CollectObjectSchemaFields(sub as JsonObject, requiredSet, properties);
+            }
+        }
+
+        if (schemaObj["properties"] is JsonObject propsObj)
+        {
+            foreach (var (propName, propNode) in propsObj)
+            {
+                if (propNode is not JsonObject propObj)
+                {
+                    continue;
+                }
+
+                var type = DescribePropertyType(propObj);
+                var desc = propObj["description"]?.GetValue<string>();
+                if (!string.IsNullOrWhiteSpace(desc) && desc.Length > 160)
+                {
+                    desc = $"{desc[..160]}...";
+                }
+
+                properties[propName] = new HsdsPropertySummary
+                {
+                    Type = type,
+                    Required = requiredSet.Contains(propName),
+                    Description = desc
+                };
+            }
+        }
+
+        // Ensure required flag is updated if required appeared after properties in allOf
+        foreach (var req in requiredSet)
+        {
+            if (properties.TryGetValue(req, out var existing) && !existing.Required)
+            {
+                properties[req] = new HsdsPropertySummary
+                {
+                    Type = existing.Type,
+                    Required = true,
+                    Description = existing.Description
+                };
+            }
+        }
+    }
+
+    private static string DescribePropertyType(JsonObject propObj)
+    {
+        var typeNode = propObj["type"];
+        string baseType = typeNode switch
+        {
+            JsonValue val => val.GetValue<string>(),
+            JsonArray arr => string.Join("|", arr.Select(x => x?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s))),
+            _ => propObj["properties"] is not null ? "object" : "any"
+        };
+
+        if (string.Equals(baseType, "array", StringComparison.OrdinalIgnoreCase) &&
+            propObj["items"] is JsonObject itemsObj)
+        {
+            var itemType = itemsObj["type"]?.GetValue<string>() ?? (itemsObj["properties"] is not null ? "object" : "any");
+            return $"array<{itemType}>";
+        }
+
+        var format = propObj["format"]?.GetValue<string>();
+        return string.IsNullOrWhiteSpace(format) ? baseType : $"{baseType} ({format})";
     }
 
     private static JsonNode? ExtractGet200Schema(JsonObject? pathItem)
