@@ -255,8 +255,8 @@
       },
       "Microsoft.Bcl.Cryptography": {
         "type": "Transitive",
-        "resolved": "10.0.2",
-        "contentHash": "LG9Yll3B5aNpxv0+D47g6LiOiKBIlodhcHdQwcYzo8VeexFLGqx5ymetmA2aBRyo9cCcWsQWrFsdbsr8LvmWDw=="
+        "resolved": "10.0.16",
+        "contentHash": "RwBTKBhOWE9vu8iX9RQPoEooRSaBwGdQMK+fRRjzan21cmjstnitC5d31xmxzdtXnpxXSFVhw1GZFOIo7NTHkA=="
       },
       "Microsoft.CodeCoverage": {
         "type": "Transitive",
@@ -1004,6 +1004,7 @@
           "JsonSchema.Net": "[9.2.2, )",
           "JsonSchema.Net.OpenApi": "[5.0.1, )",
           "Microsoft.AspNetCore.OpenApi": "[10.0.10, )",
+          "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "Microsoft.Extensions.Telemetry.Abstractions": "[10.8.0, )",
           "ModelContextProtocol.AspNetCore": "[2.4.1, )",
           "MongoDB.Driver": "[3.10.0, )",
